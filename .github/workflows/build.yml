@@ -1,0 +1,204 @@
+
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            arch: x64
+            triplet: x64-windows-static
+
+          - os: windows-11-arm
+            platform: windows
+            arch: arm64
+            triplet: arm64-windows-static
+
+          - os: macos-15-intel
+            platform: macos
+            arch: x64
+
+          - os: macos-15
+            platform: macos
+            arch: arm64
+
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x64
+
+          - os: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Windows dependencies
+      - name: Install FLTK on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install fltk:${{ matrix.triplet }}
+
+      # macOS dependencies
+      - name: Install FLTK on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install fltk
+
+      # Linux dependencies
+      - name: Install FLTK on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            ninja-build \
+            libfltk1.3-dev \
+            libx11-dev \
+            libxft-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxrender-dev
+
+      # Configure Windows
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = "${{ matrix.arch }}"
+
+          cmake -S . -B build `
+            -A $arch `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            "-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}" `
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+            "-DCMAKE_BUILD_TYPE=Release"
+
+      # Configure macOS
+      - name: Configure macOS
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix fltk)" \
+            -DCMAKE_FIND_FRAMEWORK=LAST
+
+      # Configure Linux
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+
+      # Build
+      - name: Compile application
+        run: cmake --build build --config Release --parallel
+
+      # Package Windows
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist
+
+          Compress-Archive `
+            -Path build/Release/phoenix-switcher.exe `
+            -DestinationPath dist/phoenix-switcher-windows-${{ matrix.arch }}.zip
+
+      # Package macOS
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+
+          tar -czf \
+            dist/phoenix-switcher-macos-${{ matrix.arch }}.tar.gz \
+            -C build phoenix-switcher.app
+
+      # Package Linux
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          strip build/phoenix-switcher
+
+          tar -czf \
+            dist/phoenix-switcher-linux-${{ matrix.arch }}.tar.gz \
+            -C build phoenix-switcher
+
+      # Upload build artifacts
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-switcher-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all builds
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Phoenix Switcher ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*
+          body: |
+            ## Discord Phoenix Switcher
+
+            Lightweight native utility for switching between
+            Discord's standard and Phoenix distributions.
+
+            ### Supported platforms
+            - Windows x64 and ARM64
+            - macOS Intel and Apple Silicon
+            - Linux x64 and ARM64
+
+            ### Important
+            Phoenix is alpha-gated. Enabling Phoenix does not
+            grant access to accounts that are not eligible.
+
+            Restart Discord after switching distributions.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
