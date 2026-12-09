@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(PhoenixSwitcher LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(FLTK REQUIRED)
+add_executable(phoenix-switcher WIN32 MACOSX_BUNDLE main.cpp)
+target_include_directories(phoenix-switcher PRIVATE ${FLTK_INCLUDE_DIR})
+target_link_libraries(phoenix-switcher PRIVATE ${FLTK_LIBRARIES})
